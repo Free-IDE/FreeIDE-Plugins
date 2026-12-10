@@ -20,6 +20,16 @@ MAX_ENTRIES = 2000
 CATEGORIES = ("productivity", "editor", "language", "debugging", "themes", "tools", "examples")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})", re.ASCII)
 # Downloads deliberately support only stable GitHub release asset URLs in schema v1.
+MULTIPLATFORM = "multiplatform-fpk-v2"
+TARGET_MODULES = {
+    "windows-x86_64-msvc": "plugin.dll",
+    "android-arm64-v8a": "plugin.so",
+    "android-x86_64": "plugin.so",
+    "macos-arm64": "plugin.dylib",
+    "macos-x86_64": "plugin.dylib",
+    "linux-x86_64-gnu": "plugin.so",
+    "linux-aarch64-gnu": "plugin.so",
+}
 ASSET_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/releases/download/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,159}\.fpk)", re.ASCII)
 
 
@@ -158,19 +168,28 @@ def load_catalog(root=ROOT):
                 require(dependency["id"] not in dependencies, "duplicate dependency id")
                 dependencies.add(dependency["id"])
                 require(numeric_version(dependency["min"]) <= numeric_version(dependency["max"]), "dependency min exceeds max")
-            targets = set()
+            unified = release.get("format") == MULTIPLATFORM
+            targets, release_urls, release_digests = set(), set(), set()
+            package = release["artifacts"][0]
             for artifact in release["artifacts"]:
-                require(artifact["target"] not in targets, "duplicate artifact target in release")
-                targets.add(artifact["target"])
+                config = (artifact["target"], artifact["cpp_abi"]) if unified else artifact["target"]
+                require(config not in targets, "duplicate artifact target/ABI in release")
+                targets.add(config)
+                if unified:
+                    require(all(artifact[key] == package[key] for key in ("url", "sha256", "size")),
+                            "multiplatform release must describe one identical package")
                 url = validate_url(artifact["url"])
                 match = ASSET_URL.fullmatch(url)
                 require(match and all(part not in (".", "..") for part in match.groups()),
                         "artifact URL must be a direct github.com owner/repo/releases/download/tag/file.fpk URL")
-                require(url not in urls, f"duplicate artifact URL: {url}")
-                require(artifact["sha256"] not in digests, f"duplicate artifact SHA256: {artifact['sha256']}")
-                urls.add(url)
-                digests.add(artifact["sha256"])
-            release["artifacts"].sort(key=lambda item: item["target"])
+                require(url not in urls and (unified or url not in release_urls), f"duplicate artifact URL: {url}")
+                require(artifact["sha256"] not in digests and (unified or artifact["sha256"] not in release_digests),
+                        f"duplicate artifact SHA256: {artifact['sha256']}")
+                release_urls.add(url)
+                release_digests.add(artifact["sha256"])
+            urls.update(release_urls)
+            digests.update(release_digests)
+            release["artifacts"].sort(key=lambda item: (item["target"], item["cpp_abi"]))
         entry["releases"].sort(key=lambda item: numeric_version(item["version"]), reverse=True)
         entries.append(entry)
     return sorted(entries, key=lambda item: item["id"])
@@ -188,7 +207,7 @@ def compare_history(entries, previous):
                     f"cannot remove published release: {old['id']} {release.get('version')}")
             # Freeze all release facts, including ranges/dependencies. Correcting a bad
             # publication requires an explicit policy change, never silent byte drift.
-            expected = dict(release, artifacts=sorted(release["artifacts"], key=lambda a: a["target"]))
+            expected = dict(release, artifacts=sorted(release["artifacts"], key=lambda a: (a["target"], a["cpp_abi"])))
             require(versions[release["version"]] == expected,
                     f"published release is immutable: {old['id']} {release['version']}; add a new version")
 
@@ -244,6 +263,14 @@ def render_card(entry):
             downloads.append(f'''<li>{link(artifact['url'], 'Download ' + artifact['target'], **{'class': 'download'})}
 <small>{artifact['size']:,} bytes · ABI <code>{escape(artifact['cpp_abi'])}</code></small>
 <small>SHA256 <code class="hash">{artifact['sha256']}</code></small></li>''')
+        if release.get("format") == MULTIPLATFORM:
+            package = release["artifacts"][0]
+            configs = "".join(f'<li>{escape(a["target"])} · ABI <code>{escape(a["cpp_abi"])}</code></li>'
+                              for a in release["artifacts"])
+            downloads = [f'''<li>{link(package['url'], 'Download multiplatform FPK', **{'class': 'download'})}
+<small>{package['size']:,} bytes · schema 2</small>
+<small>SHA256 <code class="hash">{package['sha256']}</code></small>
+<p>Requires a schema 2 reader; FreeIDE 0.1.0 cannot install this format. The new reader is not yet released. Listed targets describe packaging configurations, not enabled host platforms.</p><ul>{configs}</ul></li>''']
         dependencies = ", ".join(f"{item['id']} {item['min']}–{item['max']}" for item in release["dependencies"]) or "None declared"
         releases.append(f'''<details {'open' if release is latest else ''}><summary>Version {escape(release['version'])}</summary>
 <p>Declared FreeIDE range: {compatibility['min']}–{compatibility['max']} (inclusive).</p>
@@ -262,6 +289,7 @@ def render_card(entry):
 def render_page(entries):
     cards = "\n".join(render_card(entry) for entry in entries)
     categories = "".join(f'<option value="{item}">{item.title()}</option>' for item in CATEGORIES)
+    targets = "".join(f'<option value="{target}">{target}</option>' for target in sorted(TARGET_MODULES))
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Discover native FreeIDE plugins. Browse releases, compatibility declarations, and verified package hashes.">
@@ -275,7 +303,7 @@ def render_page(entries):
 <aside class="notice" aria-label="Installation and compatibility"><strong>Install a local .fpk</strong><p>Download the matching platform asset, compare its SHA256, then open FreeIDE → Settings → Plugins → Install plugin. FreeIDE checks target, C++ ABI, and shared runtime identity.</p><p>Version ranges and dependencies here are author declarations. The host does not enforce these ranges, resolve dependencies, or consume this catalog. Native plugins run inside the host process with its permissions. Catalog inclusion and matching hashes do not certify plugin safety or functionality.</p></aside>
 <section aria-label="Browse plugins"><div class="filters"><label>Search plugins<input id="search" type="search" placeholder="Name, author, description, or ID" maxlength="200"></label>
 <label>Category<select id="category"><option value="">All categories</option>{categories}</select></label>
-<label>Platform<select id="target"><option value="">All platforms</option><option value="android-arm64-v8a">Android arm64</option><option value="windows-x86_64-msvc">Windows x64</option></select></label></div>
+<label>Platform configuration<select id="target"><option value="">All platforms</option>{targets}</select></label></div>
 <p id="result-count" role="status" aria-live="polite">{len(entries)} plugin{'s' if len(entries) != 1 else ''}</p>
 <noscript><p>All plugins are shown below. Search and filters require JavaScript; downloads work without it.</p></noscript>
 <p id="empty" hidden>No plugins match your search. Try another name or filter.</p><div class="grid">{cards}</div></section>

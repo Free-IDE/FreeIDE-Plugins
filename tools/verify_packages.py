@@ -15,11 +15,12 @@ from urllib.parse import urlsplit
 import zipfile
 import zlib
 
-from tools.catalog import ASSET_URL, CatalogError, ROOT, load_catalog, parse_json, require
+from tools.catalog import ASSET_URL, MULTIPLATFORM, TARGET_MODULES, CatalogError, ROOT, load_catalog, parse_json, require
 
 ARCHIVE_LIMIT = 128 * 1024 * 1024
 EXPANDED_LIMIT = 384 * 1024 * 1024
-MODULES = {"windows-x86_64-msvc": "plugin.dll", "android-arm64-v8a": "plugin.so"}
+MODULES = TARGET_MODULES
+LEGACY_TARGETS = {"windows-x86_64-msvc", "android-arm64-v8a"}
 POINTS = {"freeide.side-panels", "freeide.file-handlers", "freeide.icon-themes"}
 NOTICES = {"LICENSE", "LICENSE.txt", "LICENSE-Lib-PluginKit.txt"}
 IDENTITY = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}", re.ASCII)
@@ -55,11 +56,47 @@ def preflight_zip(path):
     require(end < 20 or tail[end - 20:end - 16] != b"PK\x06\x07", "ZIP64 is unsupported")
 
 
-def validate_manifest(manifest, plugin_id, version, artifact):
+def validate_manifest(manifest, plugin_id, version, artifacts, package_format=None):
     require(isinstance(manifest, dict), "plugin.json must be an object")
-    require(type(manifest.get("schema_version")) is int and manifest["schema_version"] == 1, "unsupported runtime schema")
-    for key, expected in (("id", plugin_id), ("version", version), ("target", artifact["target"]), ("cpp_abi", artifact["cpp_abi"])):
+    artifacts = [artifacts] if isinstance(artifacts, dict) else artifacts
+    unified = package_format == MULTIPLATFORM
+    expected_schema = 2 if unified else 1
+    require(type(manifest.get("schema_version")) is int and manifest["schema_version"] == expected_schema,
+            "unsupported runtime schema or catalog format mismatch")
+    for key, expected in (("id", plugin_id), ("version", version)):
         require(manifest.get(key) == expected, f"plugin.json {key} does not match catalog")
+    module_paths = set()
+    if unified:
+        required = {"schema_version", "id", "version", "execution_modes", "extensions", "artifacts"}
+        require(required <= set(manifest) <= required | {"settings"}, "schema 2 has missing or unknown root fields")
+        require("settings" not in manifest or isinstance(manifest["settings"], list), "settings must be an array")
+        configs = manifest["artifacts"]
+        require(isinstance(configs, list) and 1 <= len(configs) <= 64, "invalid schema 2 artifacts")
+        pairs = set()
+        for config in configs:
+            require(isinstance(config, dict) and set(config) == {"target", "cpp_abi", "module"},
+                    "invalid schema 2 artifact fields")
+            target, abi, module = config["target"], config["cpp_abi"], config["module"]
+            require(isinstance(target, str) and target in MODULES, "unknown module target")
+            require(isinstance(abi, str) and 1 <= len(abi.encode("utf-8")) <= 256
+                    and all(32 <= ord(c) <= 126 for c in abi), "invalid module C++ ABI")
+            require(isinstance(module, str), "invalid module path")
+            check_path(module)
+            parts = module.split("/")
+            require(len(parts) >= 3 and parts[0] == "modules" and parts[-1] == MODULES[target],
+                    "module path must be modules/<safe directories>/plugin.<target suffix>")
+            require((target, abi) not in pairs, "ambiguous duplicate target/ABI")
+            require(module.lower() not in {name.lower() for name in module_paths}, "duplicate or case-alias module path")
+            pairs.add((target, abi))
+            module_paths.add(module)
+        selected = {(artifact["target"], artifact["cpp_abi"]) for artifact in artifacts}
+        require(len(selected) == len(artifacts) and selected == pairs,
+                "manifest configurations do not exactly match catalog")
+    else:
+        require(len(artifacts) == 1 and artifacts[0]["target"] in LEGACY_TARGETS, "invalid legacy configuration")
+        for key in ("target", "cpp_abi"):
+            require(manifest.get(key) == artifacts[0][key], f"plugin.json {key} does not match catalog")
+        module_paths.add(MODULES[artifacts[0]["target"]])
     require(manifest.get("execution_modes") == ["in_process"], "catalog v1 supports in_process packages only")
     require("provides" not in manifest and "host_version" not in manifest and "dependencies" not in manifest,
             "runtime manifest contains unsupported contract/compatibility/dependency declarations")
@@ -91,9 +128,15 @@ def validate_manifest(manifest, plugin_id, version, artifact):
             require(isinstance(metadata.get("icon", ""), str)
                     and metadata.get("icon", "") in {"", "text", "code", "image", "archive", "data"},
                     "invalid file handler icon")
+    return module_paths
 
 
-def verify_package(path, plugin_id, version, artifact):
+def verify_package(path, plugin_id, version, artifacts, package_format=None):
+    artifacts = [artifacts] if isinstance(artifacts, dict) else artifacts
+    require(artifacts, "no package configurations")
+    artifact = artifacts[0]
+    require(all(all(a[key] == artifact[key] for key in ("size", "sha256")) for a in artifacts),
+            "package configurations disagree on bytes")
     path = Path(path)
     require(path.is_file() and not path.is_symlink(), "package must be a regular file")
     require(path.stat().st_size == artifact["size"] <= ARCHIVE_LIMIT, "package size does not match catalog or exceeds limit")
@@ -108,7 +151,7 @@ def verify_package(path, plugin_id, version, artifact):
             names, total, manifest = set(), 0, None
             infos = archive.infolist()
             require(0 < len(infos) <= 8192, "archive entry limit exceeded")
-            modules = []
+            modules = set()
             for info in infos:
                 require(info.orig_filename == info.filename, "NUL in archive path")
                 check_path(info.filename)
@@ -120,15 +163,20 @@ def verify_package(path, plugin_id, version, artifact):
                         "symlink, special file, or encrypted archive member")
                 require(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED), "unsupported ZIP compression")
                 is_resource = info.filename.startswith("resources/") or info.filename == "resources/"
-                is_module = info.filename in {"plugin.dll", "plugin.so", "plugin.dylib"}
-                require(is_resource or not info.is_dir() and (is_module or info.filename in NOTICES | {"plugin.json"}),
+                parts = info.filename.rstrip("/").split("/")
+                module_directory = (package_format == MULTIPLATFORM and info.is_dir() and parts[0] == "modules")
+                is_module = (package_format == MULTIPLATFORM and not info.is_dir() and len(parts) >= 3
+                             and parts[0] == "modules" and parts[-1] in {"plugin.dll", "plugin.so", "plugin.dylib"}
+                             or package_format != MULTIPLATFORM and info.filename in {"plugin.dll", "plugin.so", "plugin.dylib"})
+                require(is_resource or module_directory or not info.is_dir() and (is_module or info.filename in NOTICES | {"plugin.json"}),
                         "unexpected archive entry")
                 limit = 64 * 1024 if info.filename == "plugin.json" else 64 * 1024 * 1024 if is_module else ARCHIVE_LIMIT
                 require(info.file_size <= limit, "archive member exceeds size limit")
                 total += info.file_size
                 require(total <= EXPANDED_LIMIT, "expanded archive exceeds 384 MiB")
                 if is_module:
-                    modules.append(info.filename)
+                    require(info.file_size > 0, "native module must not be empty")
+                    modules.add(info.filename)
                 # Read streams only; never extract or load a module. This also checks CRCs.
                 count, chunks = 0, []
                 with archive.open(info) as source:
@@ -140,8 +188,13 @@ def verify_package(path, plugin_id, version, artifact):
                 require(count == info.file_size, "expanded member size mismatch")
                 if info.filename == "plugin.json":
                     manifest = parse_json(b"".join(chunks), "plugin.json", 64 * 1024)
-            require(modules == [MODULES[artifact["target"]]], "expected exactly one platform-native module")
-            validate_manifest(manifest, plugin_id, version, artifact)
+            expected_modules = validate_manifest(manifest, plugin_id, version, artifacts, package_format)
+            require(modules == expected_modules, "missing or unlisted platform-native module")
+            if package_format == MULTIPLATFORM:
+                for info in infos:
+                    if info.is_dir() and info.filename.startswith("modules/"):
+                        require(any(module.startswith(info.filename) for module in expected_modules),
+                                "unlisted module directory")
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, UnicodeError, zlib.error) as error:
         raise CatalogError(f"invalid .fpk: {error}") from error
 
@@ -190,13 +243,16 @@ def main():
         with tempfile.TemporaryDirectory(prefix="freeide-fpk-check-") as temporary:
             for entry in entries:
                 for release in entry["releases"]:
-                    for artifact in release["artifacts"]:
+                    groups = ([release["artifacts"]] if release.get("format") == MULTIPLATFORM
+                              else [[artifact] for artifact in release["artifacts"]])
+                    for artifacts in groups:
+                        artifact = artifacts[0]
                         filename = ASSET_URL.fullmatch(artifact["url"]).group(4)
                         path = args.local_dir / filename if args.local_dir else Path(temporary) / f"{count}.fpk"
                         if args.download:
                             download(artifact, path)
-                        verify_package(path, entry["id"], release["version"], artifact)
-                        print(f"verified {entry['id']} {release['version']} {artifact['target']}")
+                        verify_package(path, entry["id"], release["version"], artifacts, release.get("format"))
+                        print(f"verified {entry['id']} {release['version']} ({len(artifacts)} configuration(s))")
                         count += 1
         print(f"Verified {count} package(s); no native code was loaded or executed.")
     except (ValueError, OSError, CatalogError) as error:
