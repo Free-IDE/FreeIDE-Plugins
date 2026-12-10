@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://free-ide.github.io/FreeIDE-Plugins/schema/catalog-entry.schema.json",
+  "title": "FreeIDE catalog entry (not a runtime plugin.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "description", "author", "category", "url", "icon", "licenses", "releases"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"$ref": "#/$defs/id"},
+    "name": {"$ref": "#/$defs/shortText"},
+    "description": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"},
+    "author": {
+      "type": "object", "additionalProperties": false, "required": ["name", "url"],
+      "properties": {"name": {"$ref": "#/$defs/shortText"}, "url": {"$ref": "#/$defs/url"}}
+    },
+    "category": {"enum": ["productivity", "editor", "language", "debugging", "themes", "tools", "examples"]},
+    "url": {"$ref": "#/$defs/url"},
+    "icon": {"type": "string", "maxLength": 160, "pattern": "^icons/[a-z0-9][a-z0-9._-]*\\.png$"},
+    "licenses": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"enum": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "GPL-3.0-only", "GPL-3.0-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later", "Unlicense", "CC0-1.0"]}},
+    "releases": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/release"}}
+  },
+  "$defs": {
+    "shortText": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+    "version": {"type": "string", "maxLength": 20, "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$"},
+    "url": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https://[^\\s]+$"},
+    "range": {
+      "type": "object", "additionalProperties": false, "required": ["min", "max"],
+      "properties": {"min": {"$ref": "#/$defs/version"}, "max": {"$ref": "#/$defs/version"}}
+    },
+    "dependency": {
+      "type": "object", "additionalProperties": false, "required": ["id", "min", "max"],
+      "properties": {"id": {"$ref": "#/$defs/id"}, "min": {"$ref": "#/$defs/version"}, "max": {"$ref": "#/$defs/version"}}
+    },
+    "artifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["target", "cpp_abi", "url", "sha256", "size"],
+      "properties": {
+        "target": {"enum": ["windows-x86_64-msvc", "android-arm64-v8a"]},
+        "cpp_abi": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\u0020-\\u007e]+$"},
+        "url": {"$ref": "#/$defs/url"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "size": {"type": "integer", "minimum": 1, "maximum": 134217728}
+      }
+    },
+    "release": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "release_url", "compatibility", "dependencies", "artifacts"],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "release_url": {"$ref": "#/$defs/url"},
+        "compatibility": {"$ref": "#/$defs/range"},
+        "dependencies": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/dependency"}},
+        "artifacts": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"$ref": "#/$defs/artifact"}}
+      }
+    }
+  }
+}

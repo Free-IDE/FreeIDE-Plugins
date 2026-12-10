@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "freeide.example.side-panel",
+  "name": "Side Panel Example",
+  "description": "Independent Left counter and Right counter panels demonstrating native FreeIDE side panels, HuxerUI controls, and per-mount state.",
+  "author": {"name": "Free-IDE", "url": "https://github.com/Free-IDE"},
+  "category": "examples",
+  "url": "https://github.com/Free-IDE/Plugin-Example",
+  "icon": "icons/side-panel.png",
+  "licenses": ["MIT"],
+  "releases": [
+    {
+      "version": "0.1.0",
+      "release_url": "https://github.com/Free-IDE/Plugin-Example/releases/tag/v0.1.0",
+      "compatibility": {"min": "0.1.0", "max": "0.1.0"},
+      "dependencies": [],
+      "artifacts": [
+        {
+          "target": "android-arm64-v8a",
+          "cpp_abi": "android-15f57a4f4698df409318d69c-29.0-arm64-v8a-release:libc++=1",
+          "url": "https://github.com/Free-IDE/Plugin-Example/releases/download/v0.1.0/side-panel-0.1.0-android-arm64.fpk",
+          "sha256": "4ae16fba836199fb2529cf2ba2a5a6a9e9cb6c364bef7dc4421b3040e587d595",
+          "size": 254587
+        },
+        {
+          "target": "windows-x86_64-msvc",
+          "cpp_abi": "release-0.5.5:msvc=143:iterators=0:dynamic-crt",
+          "url": "https://github.com/Free-IDE/Plugin-Example/releases/download/v0.1.0/side-panel-0.1.0-windows-x64.fpk",
+          "sha256": "155a5080e6cb3979c5e2e7e90b9c0175c8555d499fbb9bd8e1fa6bbbf7b00806",
+          "size": 26512
+        }
+      ]
+    }
+  ]
+}
