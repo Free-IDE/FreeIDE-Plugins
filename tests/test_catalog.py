@@ -91,6 +91,7 @@ class CatalogTests(unittest.TestCase):
         catalog.compare_history(current, previous)
         newest = deepcopy(current[0]["releases"][0])
         newest["version"] = "0.2.0"
+        newest["format"] = catalog.NATIVE_BUNDLE
         current[0]["releases"].insert(0, newest)
         catalog.compare_history(current, previous)
         for field, value in (("sha256", "0" * 64), ("url", "https://github.com/x/y/releases/download/v1/other.fpk")):

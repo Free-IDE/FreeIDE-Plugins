@@ -1,12 +1,12 @@
 # Add or update a plugin
 
-Publish your source and `.fpk` assets in your own public GitHub repository first, then submit metadata here by pull request. The catalog hosts metadata and icons, not native binaries. Read the [runtime limitations](README.md#what-the-current-host-supports) before making compatibility claims.
+Publish your source and native `.hpk` assets in your own public GitHub repository first, then submit metadata here by pull request. The catalog hosts metadata and icons, not native binaries. Read the [runtime limitations](README.md#what-the-current-host-supports) before making compatibility claims.
 
-1. Build with the FreeIDE SDK matching the host’s target, configuration, C++ ABI, HuxerUI/shared runtime, and Android NDK/STL where applicable. Use the SDK’s package helper. Test installation, activation, contributed UI, disable/remove, and updates in the actual host; document failures and untested items.
-2. Publish immutable versioned `.fpk` release assets. Record their exact byte sizes and SHA256 values from the final bytes. Avoid mutable `latest` download URLs. Do not silently replace bytes at an existing catalog URL; use a new version and release URL.
+1. Build with the FreeIDE SDK matching the host’s target, configuration, C++ ABI, HuxerUI/shared runtime, and Android NDK/STL where applicable. Use the SDK’s upstream `hpk pack` / `hpk bundle` pipeline. New releases must be `pluginkit-bundle-v1` bundles; custom legacy FPK writers are unsupported. Test installation, activation, contributed UI, disable/remove, and updates in the actual host; document failures and untested items.
+2. Publish immutable versioned `.hpk` release assets. Record their exact byte sizes and SHA256 values from the final bytes. Avoid mutable `latest` download URLs. Do not silently replace bytes at an existing catalog URL; use a new version and release URL.
 3. Add `catalog/<runtime-id>.json`. Copy the included entry as a structural starting point, then replace every identity, URL, hash, ABI, and compatibility declaration with your own facts. Keep old release records when adding a version.
 4. Add an owned/permitted PNG icon under `icons/`. Maximum 256 KiB, dimensions 1–512 each; SVG/remote icons are unsupported. The website loads no remote images. Describe third-party icon attribution in the PR if applicable.
-5. Run all [local checks](README.md#local-checks). Optionally run the local-file package verifier and include its output. Submit a metadata PR, explain what changed, and provide actual host test results.
+5. Run all [local checks](README.md#local-checks). Run the local-file package verifier with `--hpk-tool /path/to/official/hpk` for native bundles and include its output. Submit a metadata PR, explain what changed, and provide actual host test results.
 
 ## Metadata fields
 
@@ -25,7 +25,8 @@ Publish your source and `.fpk` assets in your own public GitHub repository first
 | `releases[].release_url` | Human-facing HTTPS release page. |
 | `releases[].compatibility` | Inclusive `min`/`max` FreeIDE versions, declared by the author. Not enforced by the host. Prefer an exact known SDK/host version until broader support is tested. |
 | `releases[].dependencies` | Required plugin declarations with `id`, inclusive `min`, `max`; use `[]` for none. No automatic resolving, installation, or runtime enforcement. |
-| `releases[].artifacts` | One `.fpk` per supported `target`, its exact `cpp_abi`, direct release `url`, lowercase 64-digit `sha256`, and compressed byte `size`. |
+| `releases[].format` | Required for new native releases: `pluginkit-bundle-v1`. Historical formats remain read-only records and cannot claim FreeIDE 0.2.0+ compatibility. |
+| `releases[].artifacts` | One descriptor per native bundle target, with its payload’s exact `cpp_abi`; all descriptors share the final `.hpk` release `url`, lowercase 64-digit `sha256`, and compressed byte `size`. Windows x64 and Android arm64/x64 are supported hosts. |
 
 All objects reject unknown properties. JSON duplicate keys, padded/blank text, duplicate versions, artifact targets, dependency IDs, self dependencies, duplicate artifact URLs/SHA256 across the whole catalog, unsafe icons, invalid ranges, and malformed URLs fail validation. Each metadata file is capped at 128 KiB, JSON nesting at 24, catalog entries at 2000, releases per plugin at 64, dependencies per release at 32, and artifact compressed size at 128 MiB.
 
@@ -33,7 +34,7 @@ Version strings are exactly three integers, each 0–999999, without leading zer
 
 A dependency can name a plugin outside this catalog. Validation checks declaration structure/ranges only: it does not prove the dependency exists, select a satisfying release, detect dependency cycles, or promise installability. The website exposes these declarations with their unenforced status.
 
-Artifact URLs are currently limited to `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.fpk`, with simple ASCII path segments. Other release hosts, platforms, license identifiers, or version syntax require a reviewed schema change. General author/source/release-page links must be absolute HTTPS without credentials, fragments, or nonstandard ports.
+Artifact URLs are currently limited to `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.hpk` for native releases (`.fpk` is historical only), with simple ASCII path segments. Other release hosts, platforms, license identifiers, or version syntax require a reviewed schema change. General author/source/release-page links must be absolute HTTPS without credentials, fragments, or nonstandard ports.
 
 ## What reviewers verify
 

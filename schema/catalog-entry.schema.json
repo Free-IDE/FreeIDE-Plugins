@@ -50,7 +50,7 @@
       "required": ["version", "release_url", "compatibility", "dependencies", "artifacts"],
       "properties": {
         "version": {"$ref": "#/$defs/version"},
-        "format": {"const": "multiplatform-fpk-v2"},
+        "format": {"enum": ["multiplatform-fpk-v2", "pluginkit-bundle-v1"]},
         "release_url": {"$ref": "#/$defs/url"},
         "compatibility": {"$ref": "#/$defs/range"},
         "dependencies": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/dependency"}},
