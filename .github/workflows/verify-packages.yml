@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -22,12 +22,21 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt
+      - name: Fetch pinned official PluginKit tool
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: HuxerUI/Lib-PluginKit
+          ref: 973979548154ceeb0459d168f1da944f171eadf5
+          path: hpk-upstream
+          persist-credentials: false
+      - name: Install official tool runtime dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-1 libsoup-3.0-0 libssl3t64
       - name: Download and inspect bytes without loading plugins
         env:
           PLUGIN_ID: ${{ inputs.plugin }}
         run: |
           if [ -n "$PLUGIN_ID" ]; then
-            python -m tools.verify_packages --download --plugin "$PLUGIN_ID"
+            python -m tools.verify_packages --download --plugin "$PLUGIN_ID" --hpk-tool "$PWD/hpk-upstream/prebuilt/hpk/linux-x86_64-gnu/hpk"
           else
-            python -m tools.verify_packages --download
+            python -m tools.verify_packages --download --hpk-tool "$PWD/hpk-upstream/prebuilt/hpk/linux-x86_64-gnu/hpk"
           fi

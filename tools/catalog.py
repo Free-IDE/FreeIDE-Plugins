@@ -21,6 +21,9 @@ CATEGORIES = ("productivity", "editor", "language", "debugging", "themes", "tool
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})", re.ASCII)
 # Downloads deliberately support only stable GitHub release asset URLs in schema v1.
 MULTIPLATFORM = "multiplatform-fpk-v2"
+NATIVE_BUNDLE = "pluginkit-bundle-v1"
+BUNDLE_FORMATS = {MULTIPLATFORM, NATIVE_BUNDLE}
+HOST_TARGETS = {"windows-x86_64-msvc", "android-arm64-v8a", "android-x86_64"}
 TARGET_MODULES = {
     "windows-x86_64-msvc": "plugin.dll",
     "android-arm64-v8a": "plugin.so",
@@ -30,7 +33,7 @@ TARGET_MODULES = {
     "linux-x86_64-gnu": "plugin.so",
     "linux-aarch64-gnu": "plugin.so",
 }
-ASSET_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/releases/download/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,159}\.fpk)", re.ASCII)
+ASSET_URL = re.compile(r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/releases/download/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:fpk|hpk))", re.ASCII)
 
 
 class CatalogError(ValueError):
@@ -159,6 +162,12 @@ def load_catalog(root=ROOT):
             version = release["version"]
             require(version not in versions, f"{entry['id']}: duplicate version {version}")
             versions.add(version)
+            if release.get("format") == NATIVE_BUNDLE:
+                require(numeric_version(release["compatibility"]["min"]) >= (0, 2, 0),
+                        "native bundles require FreeIDE 0.2.0 or later")
+            else:
+                require(numeric_version(release["compatibility"]["max"]) < (0, 2, 0),
+                        "historical FPK formats are unsupported by FreeIDE 0.2.0 and later")
             validate_url(release["release_url"])
             compat = release["compatibility"]
             require(numeric_version(compat["min"]) <= numeric_version(compat["max"]), "compatibility min exceeds max")
@@ -168,10 +177,12 @@ def load_catalog(root=ROOT):
                 require(dependency["id"] not in dependencies, "duplicate dependency id")
                 dependencies.add(dependency["id"])
                 require(numeric_version(dependency["min"]) <= numeric_version(dependency["max"]), "dependency min exceeds max")
-            unified = release.get("format") == MULTIPLATFORM
+            unified = release.get("format") in BUNDLE_FORMATS
             targets, release_urls, release_digests = set(), set(), set()
             package = release["artifacts"][0]
             for artifact in release["artifacts"]:
+                if release.get("format") == NATIVE_BUNDLE:
+                    require(artifact["target"] in HOST_TARGETS, "native catalog target has no supported FreeIDE host")
                 config = (artifact["target"], artifact["cpp_abi"]) if unified else artifact["target"]
                 require(config not in targets, "duplicate artifact target/ABI in release")
                 targets.add(config)
@@ -181,12 +192,17 @@ def load_catalog(root=ROOT):
                 url = validate_url(artifact["url"])
                 match = ASSET_URL.fullmatch(url)
                 require(match and all(part not in (".", "..") for part in match.groups()),
-                        "artifact URL must be a direct github.com owner/repo/releases/download/tag/file.fpk URL")
+                        "artifact URL must be a direct github.com owner/repo/releases/download/tag/file.fpk or file.hpk URL")
+                require(match.group(4).endswith(".hpk" if release.get("format") == NATIVE_BUNDLE else ".fpk"),
+                        "native bundles require .hpk assets; historical formats require .fpk")
                 require(url not in urls and (unified or url not in release_urls), f"duplicate artifact URL: {url}")
                 require(artifact["sha256"] not in digests and (unified or artifact["sha256"] not in release_digests),
                         f"duplicate artifact SHA256: {artifact['sha256']}")
                 release_urls.add(url)
                 release_digests.add(artifact["sha256"])
+            if release.get("format") == NATIVE_BUNDLE:
+                require(len({a["target"] for a in release["artifacts"]}) == len(release["artifacts"]),
+                        "native bundles have exactly one payload per target")
             urls.update(release_urls)
             digests.update(release_digests)
             release["artifacts"].sort(key=lambda item: (item["target"], item["cpp_abi"]))
@@ -197,6 +213,12 @@ def load_catalog(root=ROOT):
 
 def compare_history(entries, previous):
     current = {entry["id"]: entry for entry in entries}
+    published = {(entry["id"], release["version"]) for entry in previous for release in entry["releases"]}
+    for entry in entries:
+        for release in entry["releases"]:
+            if (entry["id"], release["version"]) not in published:
+                require(release.get("format") == NATIVE_BUNDLE,
+                        "new catalog releases must use pluginkit-bundle-v1; historical FPK entries are read-only")
     for old in previous:
         require(isinstance(old, dict) and isinstance(old.get("id"), str)
                 and isinstance(old.get("releases"), list), "invalid baseline catalog entry")
@@ -270,7 +292,13 @@ def render_card(entry):
             downloads = [f'''<li>{link(package['url'], 'Download multiplatform FPK', **{'class': 'download'})}
 <small>{package['size']:,} bytes · schema 2</small>
 <small>SHA256 <code class="hash">{package['sha256']}</code></small>
-<p>Requires a schema 2 reader; FreeIDE 0.1.0 cannot install this format. The new reader is not yet released. Listed targets describe packaging configurations, not enabled host platforms.</p><ul>{configs}</ul></li>''']
+<p>Historical experimental schema 2 format; FreeIDE 0.1.0 cannot install this format, and FreeIDE 0.2.0 and later require PluginKit native bundles. Listed targets describe packaging configurations, not enabled host platforms.</p><ul>{configs}</ul></li>''']
+        if release.get("format") == NATIVE_BUNDLE:
+            package = release["artifacts"][0]
+            configs = "".join(f'<li>{escape(a["target"])} · ABI <code>{escape(a["cpp_abi"])}</code></li>' for a in release["artifacts"])
+            downloads = [f'<li>{link(package["url"], "Download PluginKit native bundle", **{"class": "download"})}<small>{package["size"]:,} bytes · pluginkit-bundle-v1</small><small>SHA256 <code class="hash">{package["sha256"]}</code></small><ul>{configs}</ul></li>']
+        else:
+            downloads.insert(0, "<li><strong>Historical FPK format; unsupported by FreeIDE 0.2.0 and later.</strong></li>")
         dependencies = ", ".join(f"{item['id']} {item['min']}–{item['max']}" for item in release["dependencies"]) or "None declared"
         releases.append(f'''<details {'open' if release is latest else ''}><summary>Version {escape(release['version'])}</summary>
 <p>Declared FreeIDE range: {compatibility['min']}–{compatibility['max']} (inclusive).</p>
@@ -300,7 +328,7 @@ def render_page(entries):
 <main><section class="hero"><p class="eyebrow">NATIVE EXTENSIONS · COMMUNITY CATALOG</p><h1>Make FreeIDE your own.</h1>
 <p class="lead">Discover plugins built with the FreeIDE SDK. Choose your platform, check the ABI, and install a local package.</p>
 <div class="hero-links"><a href="https://github.com/Free-IDE/Plugin-Example">Build a plugin ↗</a><a href="https://github.com/Free-IDE/FreeIDE-Plugins/blob/main/CONTRIBUTING.md">Submit a plugin ↗</a><a href="plugin-index.json">JSON index ↗</a></div></section>
-<aside class="notice" aria-label="Installation and compatibility"><strong>Install a local .fpk</strong><p>Download the matching platform asset, compare its SHA256, then open FreeIDE → Settings → Plugins → Install plugin. FreeIDE checks target, C++ ABI, and shared runtime identity.</p><p>Version ranges and dependencies here are author declarations. The host does not enforce these ranges, resolve dependencies, or consume this catalog. Native plugins run inside the host process with its permissions. Catalog inclusion and matching hashes do not certify plugin safety or functionality.</p></aside>
+<aside class="notice" aria-label="Installation and compatibility"><strong>Install a local .hpk</strong><p>Download the matching platform asset, compare its SHA256, then open FreeIDE → Settings → Plugins → Install plugin. FreeIDE 0.2.0 and later accept PluginKit native bundles only and check target, C++ ABI, and shared runtime identity. Older FPK entries below are historical downloads.</p><p>Version ranges and dependencies here are author declarations. The host does not enforce these ranges, resolve dependencies, or consume this catalog. Native plugins run inside the host process with its permissions. Catalog inclusion and matching hashes do not certify plugin safety or functionality.</p></aside>
 <section aria-label="Browse plugins"><div class="filters"><label>Search plugins<input id="search" type="search" placeholder="Name, author, description, or ID" maxlength="200"></label>
 <label>Category<select id="category"><option value="">All categories</option>{categories}</select></label>
 <label>Platform configuration<select id="target"><option value="">All platforms</option>{targets}</select></label></div>

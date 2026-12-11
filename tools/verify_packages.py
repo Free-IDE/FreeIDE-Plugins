@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect .fpk bytes and manifests without loading or executing native modules."""
+"""Inspect plugin package bytes and manifests without loading or executing native modules."""
 from __future__ import annotations
 
 import argparse
@@ -15,13 +15,13 @@ from urllib.parse import urlsplit
 import zipfile
 import zlib
 
-from tools.catalog import ASSET_URL, MULTIPLATFORM, TARGET_MODULES, CatalogError, ROOT, load_catalog, parse_json, require
+from tools.catalog import ASSET_URL, MULTIPLATFORM, NATIVE_BUNDLE, BUNDLE_FORMATS, TARGET_MODULES, CatalogError, ROOT, load_catalog, parse_json, require
 
 ARCHIVE_LIMIT = 128 * 1024 * 1024
 EXPANDED_LIMIT = 384 * 1024 * 1024
 MODULES = TARGET_MODULES
 LEGACY_TARGETS = {"windows-x86_64-msvc", "android-arm64-v8a"}
-POINTS = {"freeide.side-panels", "freeide.file-handlers", "freeide.icon-themes"}
+POINTS = {"freeide.side-panels", "freeide.file-handlers", "freeide.icon-themes", "freeide.editor-extensions", "freeide.settings-pages"}
 NOTICES = {"LICENSE", "LICENSE.txt", "LICENSE-Lib-PluginKit.txt"}
 IDENTITY = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}", re.ASCII)
 
@@ -56,7 +56,7 @@ def preflight_zip(path):
     require(end < 20 or tail[end - 20:end - 16] != b"PK\x06\x07", "ZIP64 is unsupported")
 
 
-def validate_manifest(manifest, plugin_id, version, artifacts, package_format=None):
+def validate_manifest(manifest, plugin_id, version, artifacts, package_format=None, *, native=False):
     require(isinstance(manifest, dict), "plugin.json must be an object")
     artifacts = [artifacts] if isinstance(artifacts, dict) else artifacts
     unified = package_format == MULTIPLATFORM
@@ -93,7 +93,7 @@ def validate_manifest(manifest, plugin_id, version, artifacts, package_format=No
         require(len(selected) == len(artifacts) and selected == pairs,
                 "manifest configurations do not exactly match catalog")
     else:
-        require(len(artifacts) == 1 and artifacts[0]["target"] in LEGACY_TARGETS, "invalid legacy configuration")
+        require(len(artifacts) == 1 and artifacts[0]["target"] in (MODULES if native else LEGACY_TARGETS), "invalid legacy configuration")
         for key in ("target", "cpp_abi"):
             require(manifest.get(key) == artifacts[0][key], f"plugin.json {key} does not match catalog")
         module_paths.add(MODULES[artifacts[0]["target"]])
@@ -145,6 +145,13 @@ def verify_package(path, plugin_id, version, artifacts, package_format=None):
         for chunk in iter(lambda: source.read(64 * 1024), b""):
             digest.update(chunk)
     require(digest.hexdigest() == artifact["sha256"], "package SHA256 does not match catalog")
+    if package_format == NATIVE_BUNDLE:
+        from tools.native_bundle import inspect_bundle
+        try:
+            inspect_bundle(path, plugin_id, version, artifacts)
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, UnicodeError, zlib.error) as error:
+            raise CatalogError(f"invalid native bundle: {error}") from error
+        return
     preflight_zip(path)
     try:
         with zipfile.ZipFile(path) as archive:
@@ -233,6 +240,8 @@ def main():
     source.add_argument("--local-dir", type=Path, help="read published asset filenames from this directory (offline)")
     source.add_argument("--download", action="store_true", help="opt in to bounded HTTPS release downloads")
     parser.add_argument("--plugin", help="verify one catalog id")
+    parser.add_argument("--version", help="verify only this published release version")
+    parser.add_argument("--hpk-tool", type=Path, help="official hpk executable required for native bundle preflight")
     args = parser.parse_args()
     try:
         entries = load_catalog()
@@ -243,17 +252,25 @@ def main():
         with tempfile.TemporaryDirectory(prefix="freeide-fpk-check-") as temporary:
             for entry in entries:
                 for release in entry["releases"]:
-                    groups = ([release["artifacts"]] if release.get("format") == MULTIPLATFORM
+                    if args.version and release["version"] != args.version:
+                        continue
+                    if release.get("format") == NATIVE_BUNDLE:
+                        require(args.hpk_tool is not None, "native verification requires --hpk-tool")
+                    groups = ([release["artifacts"]] if release.get("format") in BUNDLE_FORMATS
                               else [[artifact] for artifact in release["artifacts"]])
                     for artifacts in groups:
                         artifact = artifacts[0]
                         filename = ASSET_URL.fullmatch(artifact["url"]).group(4)
-                        path = args.local_dir / filename if args.local_dir else Path(temporary) / f"{count}.fpk"
+                        path = args.local_dir / filename if args.local_dir else Path(temporary) / f"{count}{Path(filename).suffix}"
                         if args.download:
                             download(artifact, path)
                         verify_package(path, entry["id"], release["version"], artifacts, release.get("format"))
+                        if release.get("format") == NATIVE_BUNDLE:
+                            from tools.native_bundle import upstream_preflight
+                            upstream_preflight(path, args.hpk_tool)
                         print(f"verified {entry['id']} {release['version']} ({len(artifacts)} configuration(s))")
                         count += 1
+        require(count > 0, "no matching published releases")
         print(f"Verified {count} package(s); no native code was loaded or executed.")
     except (ValueError, OSError, CatalogError) as error:
         parser.exit(1, f"verify: {error}\n")

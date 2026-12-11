@@ -36,7 +36,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         artifacts.append(dict(artifacts[0], target="macos-arm64", cpp_abi="macos-test"))
         artifacts.append(dict(artifacts[0], cpp_abi="second-android-abi"))
         self.save()
-        entries = catalog.load_catalog(self.root)
+        entries = [entry for entry in catalog.load_catalog(self.root) if entry["id"] == self.entry["id"]]
         rendered = catalog.render_page(entries)
         self.assertEqual(rendered.count('class="download"'), 1)
         self.assertIn("FreeIDE 0.1.0 cannot install", rendered)
@@ -67,7 +67,8 @@ class UnifiedCatalogTests(unittest.TestCase):
         package = self.entry["releases"][0]["artifacts"][0]
         self.entry["releases"][0]["artifacts"] = [dict(package, cpp_abi=f"abi-{i}") for i in range(64)]
         self.save()
-        self.assertEqual(len(catalog.load_catalog(self.root)[0]["releases"][0]["artifacts"]), 64)
+        entries = [entry for entry in catalog.load_catalog(self.root) if entry["id"] == self.entry["id"]]
+        self.assertEqual(len(entries[0]["releases"][0]["artifacts"]), 64)
         self.reject(lambda e: e["releases"][0]["artifacts"].append(dict(package, cpp_abi="abi-64")))
         self.entry["releases"][0].pop("format")
         self.entry["releases"][0]["artifacts"] = [dict(package, target="macos-arm64")]
@@ -77,7 +78,7 @@ class UnifiedCatalogTests(unittest.TestCase):
 
     def test_unified_download_and_verification_happen_once(self):
         self.save()
-        entries = catalog.load_catalog(self.root)
+        entries = [entry for entry in catalog.load_catalog(self.root) if entry["id"] == self.entry["id"]]
         with patch.object(verifier, "load_catalog", return_value=entries), \
              patch.object(verifier, "download") as download, \
              patch.object(verifier, "verify_package") as verify, \

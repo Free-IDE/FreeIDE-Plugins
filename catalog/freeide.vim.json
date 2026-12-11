@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "freeide.vim",
+  "name": "Vim",
+  "description": "Native Vim editing modes and settings for the FreeIDE editor. Version 0.2.0 is distributed as a preview release for Windows x64.",
+  "author": {"name": "Free-IDE", "url": "https://github.com/Free-IDE"},
+  "category": "editor",
+  "url": "https://github.com/Free-IDE/Plugin-Vim",
+  "icon": "icons/vim.png",
+  "licenses": ["MIT"],
+  "releases": [
+    {
+      "version": "0.2.0",
+      "format": "pluginkit-bundle-v1",
+      "release_url": "https://github.com/Free-IDE/Plugin-Vim/releases/tag/v0.2.0-preview.1",
+      "compatibility": {"min": "0.2.0", "max": "0.2.0"},
+      "dependencies": [],
+      "artifacts": [
+        {
+          "target": "windows-x86_64-msvc",
+          "cpp_abi": "release-0.5.5:msvc=143:iterators=0:dynamic-crt",
+          "url": "https://github.com/Free-IDE/Plugin-Vim/releases/download/v0.2.0-preview.1/vim-0.2.0-windows-x86_64.hpk",
+          "sha256": "3ce134b4bdcda3522806c8b636e43673a7eb25931c10c09e6b20f24ca996d052",
+          "size": 91473
+        }
+      ]
+    }
+  ]
+}
